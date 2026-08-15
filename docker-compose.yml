@@ -1,0 +1,64 @@
+services:
+  database:
+    image: postgres:16-alpine
+    container_name: runtime-config-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-runtime_config}
+      POSTGRES_USER: ${POSTGRES_USER:-runtime_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runtime_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/migrations:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-runtime_password}
+    volumes:
+      - ./migrations:/migrations:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 \
+          -h database \
+          -U ${POSTGRES_USER:-runtime_user} \
+          -d ${POSTGRES_DB:-runtime_config} \
+          -f /migrations/001_create_services.sql
+        psql -v ON_ERROR_STOP=1 \
+          -h database \
+          -U ${POSTGRES_USER:-runtime_user} \
+          -d ${POSTGRES_DB:-runtime_config} \
+          -f /migrations/002_create_config_versions.sql
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: runtime-config-api
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-runtime_user}:${POSTGRES_PASSWORD:-runtime_password}@database:5432/${POSTGRES_DB:-runtime_config}
+    ports:
+      - "8000:8000"
+
+volumes:
+  postgres_data:
